@@ -71,7 +71,7 @@ func (s *reviewService) sendNotice(ctx context.Context, notice reviewNotice) err
 	if err != nil {
 		return err
 	}
-	if pr.Number != job.PR || !pr.Base.Repo.Private || pr.Base.Repo.ID != job.RepositoryID ||
+	if pr.Number != job.PR || pr.Base.Repo.ID != job.RepositoryID ||
 		!strings.EqualFold(pr.Base.Repo.FullName, job.Repo) ||
 		(!job.matchesPR(pr) && notice.Phase != reviewSuperseded) {
 		return nil

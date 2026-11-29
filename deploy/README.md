@@ -1,6 +1,6 @@
 # Self-hosted GitHub reviews
 
-Run one service per Codex login on a 64-bit Linux host with Go, Git, Docker Engine with BuildKit, and Python 3. The service listens on loopback. Tailscale Funnel can publish the signed webhook endpoint. The reviewer uses your ChatGPT allowance and supports trusted private repos with same-repo branches.
+Run one service per Codex login on a 64-bit Linux host with Go, Git, Docker Engine with BuildKit, and Python 3. The service listens on loopback. Tailscale Funnel can publish the signed webhook endpoint. The reviewer uses your ChatGPT allowance and supports trusted public and private repos with same-repo branches.
 
 ## Build the runner
 
@@ -76,7 +76,7 @@ sudo -u coderabbit-plus -- docker --host unix:///var/run/docker.sock \
   -c 'cli_auth_credentials_store="file"'
 ```
 
-The mounted Codex home contains your active account credentials. Use it only for this trusted private reviewer. The host keeps the GitHub App key and webhook secret in a separate directory. The review container receives a read-only copy of the fetched Git objects, its job-local checkout and scratch space, and the Codex home.
+The mounted Codex home contains your active account credentials. Use it only for this trusted reviewer. The host keeps the GitHub App key and webhook secret in a separate directory. The review container receives a read-only copy of the fetched Git objects, its job-local checkout and scratch space, and the Codex home.
 
 ## Register the GitHub App and expose the webhook
 
@@ -91,7 +91,7 @@ The mounted Codex home contains your active account credentials. Use it only for
    sudo cat /etc/coderabbit-plus/webhook-secret
    ```
 
-3. Install the app on selected private repositories. Run `sudoedit /etc/coderabbit-plus/config.json` to set the app ID and slug and add one allowlist entry per repo. The installation ID is the trailing number in the installation's settings URL. Repos covered by the same installation share that ID. To look up each numeric `repository_id`, run this on a machine where `gh` is signed in with access to that private repo. Replace `OWNER/REPO` with its name on GitHub.
+3. Install the app on selected repositories. Run `sudoedit /etc/coderabbit-plus/config.json` to set the app ID and slug and add one allowlist entry per repo. The installation ID is the trailing number in the installation's settings URL. Repos covered by the same installation share that ID. To look up each numeric `repository_id`, run this on a machine where `gh` is signed in with access to that repo. Replace `OWNER/REPO` with its name on GitHub.
 
    ```sh
    gh api repos/OWNER/REPO --jq .id

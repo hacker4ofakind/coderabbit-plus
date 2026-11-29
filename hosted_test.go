@@ -23,7 +23,7 @@ import (
 )
 
 func reviewFixture() (serviceConfig, pullRequestEvent) {
-	repo := githubRepository{ID: 27, FullName: "owner/repo", Private: true}
+	repo := githubRepository{ID: 27, FullName: "owner/repo", Private: false}
 	pr := githubPR{Number: 12, State: "open",
 		Base: githubPRRef{SHA: strings.Repeat("a", 40), Ref: "main", Repo: repo},
 		Head: githubPRRef{SHA: strings.Repeat("b", 40), Ref: "feature", Repo: repo}}
@@ -64,9 +64,7 @@ func TestWebhookQueueAndAllowlist(t *testing.T) {
 	fork.PullRequest.Head.Repo.ID = 99
 	unlisted := event
 	unlisted.Installation.ID++
-	public := event
-	public.PullRequest.Base.Repo.Private = false
-	for _, ignored := range []pullRequestEvent{fork, public, unlisted} {
+	for _, ignored := range []pullRequestEvent{fork, unlisted} {
 		if got := send(ignored, true); got != http.StatusNoContent {
 			t.Fatalf("out-of-scope delivery returned %d", got)
 		}
@@ -93,6 +91,13 @@ func TestWebhookQueueAndAllowlist(t *testing.T) {
 		t.Fatalf("unexpected queued review: %#v", job)
 	}
 	cfg.Repositories[0].Automatic = false
+	if got := send(event, true); got != http.StatusNoContent {
+		t.Fatalf("automatic review disabled, but synchronize returned %d", got)
+	}
+	event.Action, event.Label.Name = "labeled", "coderabbit-plus:full"
+	if got := send(event, true); got != http.StatusAccepted {
+		t.Fatalf("explicit full review on a public repository returned %d", got)
+	}
 	event.Action, event.Label.Name = "labeled", "coderabbit-plus:commit"
 	if job, delay, ok := cfg.jobForEvent(event); !ok || delay != 0 || job.Mode != modeCommit {
 		t.Fatalf("explicit latest-commit request was ignored: %#v", job)

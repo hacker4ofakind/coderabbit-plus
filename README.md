@@ -66,7 +66,7 @@ On success, only the final review is written to standard output. Progress, diagn
 
 ## Self-hosted GitHub reviews
 
-Run `coderabbit-plus serve` on a Linux Docker host such as a 64-bit Raspberry Pi. A GitHub App can request full PR, incremental, and latest-commit reviews on selected private repositories. Each job runs in a fresh container with CodeRabbit Plus and vibe-security installed and publishes a PR review tied to the reviewed commit.
+Run `coderabbit-plus serve` on a Linux Docker host such as a 64-bit Raspberry Pi. A GitHub App can request full PR, incremental, and latest-commit reviews on allowlisted public and private repositories. Each job runs in a fresh container with CodeRabbit Plus and vibe-security installed and publishes a PR review tied to the reviewed commit.
 
 See [the Pi and Tailscale Funnel setup](deploy/README.md).
 

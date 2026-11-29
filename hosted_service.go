@@ -127,7 +127,7 @@ func (job reviewJobSpec) prKey() string {
 }
 
 func (job reviewJobSpec) matchesPR(pr githubPR) bool {
-	return pr.Number == job.PR && pr.State == "open" && !pr.Draft && pr.Base.Repo.Private &&
+	return pr.Number == job.PR && pr.State == "open" && !pr.Draft &&
 		pr.Base.Repo.ID == job.RepositoryID && pr.Head.Repo.ID == job.RepositoryID &&
 		strings.EqualFold(pr.Base.Repo.FullName, job.Repo) &&
 		pr.Base.Ref == job.BaseRef && pr.Base.SHA == job.Base && pr.Head.SHA == job.Head
@@ -159,7 +159,7 @@ func (cfg serviceConfig) allowedRepository(installationID, repoID int64, name st
 
 func (cfg serviceConfig) jobForEvent(event pullRequestEvent) (reviewJobSpec, time.Duration, bool) {
 	repo, allowed := cfg.allowedRepository(event.Installation.ID, event.Repository.ID, event.Repository.FullName)
-	if !allowed || !event.Repository.Private {
+	if !allowed {
 		return reviewJobSpec{}, 0, false
 	}
 	pr := event.PullRequest
