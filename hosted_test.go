@@ -164,9 +164,9 @@ func TestHostedRangeUsesGitHistory(t *testing.T) {
 	write(".gitattributes", "example.dat binary\n")
 	base := commit("baseline")
 	git("checkout", "-b", "previous")
-	write("example.txt", strings.Repeat("previous\n", 51))
+	write("example.txt", strings.Repeat("previous\n", smallDiffLines+1))
 	previous := commit("already reviewed")
-	write("example.txt", strings.Repeat("previous\n", 51)+"incremental\n")
+	write("example.txt", strings.Repeat("previous\n", smallDiffLines+1)+"incremental\n")
 	head := commit("new push")
 	write("example.dat", "a text file marked as binary\n")
 	binary := commit("binary change")
@@ -210,8 +210,8 @@ func TestIsSmallDiffCountsBothSidesAndLimitsFiles(t *testing.T) {
 		stats string
 		want  bool
 	}{
-		{"30\t20\tfile\twith\nwhitespace\x00", true},
-		{"30\t21\tfile\x00", false},
+		{"50\t25\tfile\twith\nwhitespace\x00", true},
+		{"50\t26\tfile\x00", false},
 		{strings.Repeat("0\t1\tfile\x00", 5), true},
 		{strings.Repeat("0\t1\tfile\x00", 6), false},
 		{"-\t-\tbinary\x00", false},

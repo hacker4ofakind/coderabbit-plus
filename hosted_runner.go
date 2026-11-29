@@ -24,7 +24,7 @@ const (
 	inputBundle     = "/input/repository.bundle"
 	vibeSkillPath   = "/home/reviewer/.agents/skills/vibe-security/SKILL.md"
 	smallDiffFiles  = 5
-	smallDiffLines  = 50
+	smallDiffLines  = 75
 )
 
 type reviewInput struct {
