@@ -114,9 +114,12 @@ type reviewJobSpec struct {
 	PR                  int
 	BaseRef, Base, Head string
 	Mode                string
+	Automatic           bool   `json:",omitempty"`
+	DepthOverride       string `json:"-"`
 }
 
 func (job reviewJobSpec) marker() string {
+	job.Automatic = false
 	data, _ := json.Marshal(job)
 	key := sha256.Sum256(data)
 	return "<!-- coderabbit-plus:" + hex.EncodeToString(key[:]) + " -->"
@@ -182,6 +185,7 @@ func (cfg serviceConfig) jobForEvent(event pullRequestEvent) (reviewJobSpec, tim
 	if !repo.Automatic {
 		return reviewJobSpec{}, 0, false
 	}
+	job.Automatic = true
 	switch event.Action {
 	case "opened", "reopened", "ready_for_review":
 		job.Mode = modeFull
@@ -191,7 +195,7 @@ func (cfg serviceConfig) jobForEvent(event pullRequestEvent) (reviewJobSpec, tim
 		}
 		job.Mode = modeFull
 	case "synchronize":
-		job.Mode = modeIncremental
+		job.Mode = modeCommit
 	default:
 		return reviewJobSpec{}, 0, false
 	}
@@ -307,9 +311,14 @@ func (s *reviewService) webhook(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := s.queue.enqueue(job, time.Now().Add(delay)); err != nil {
+	queued, err := s.queue.enqueue(job, time.Now().Add(delay))
+	if err != nil {
 		log.Printf("could not queue %s PR #%d: %v", job.Repo, job.PR, err)
 		http.Error(w, "review queue unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !queued {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -319,7 +328,7 @@ func (s *reviewService) work(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		job, previous, ok := s.queue.next(time.Now())
+		job, last, ok := s.queue.next(time.Now())
 		if !ok {
 			select {
 			case <-ctx.Done():
@@ -327,19 +336,24 @@ func (s *reviewService) work(ctx context.Context) {
 			}
 			continue
 		}
-		runCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
-		if err := s.queue.start(job, time.Now()); err != nil {
-			log.Printf("could not queue running status: %v", err)
+		repo, allowed := s.cfg.allowedRepository(job.Spec.InstallationID, job.Spec.RepositoryID, job.Spec.Repo)
+		spec, eligible := job.Spec.forRound(last, repo.Automatic)
+		err := errSuperseded
+		if allowed && eligible {
+			runCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+			if err := s.queue.start(job, time.Now()); err != nil {
+				log.Printf("could not queue running status: %v", err)
+			}
+			err = s.process(runCtx, spec, s.runContainer)
+			cancel()
 		}
-		err := s.process(runCtx, job.Spec, previous, s.runContainer)
-		cancel()
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil && !errors.Is(err, errSuperseded) {
-			log.Printf("%s PR #%d %s review attempt %d: %v", job.Spec.Repo, job.Spec.PR, job.Spec.Mode, job.Attempts+1, err)
+			log.Printf("%s PR #%d %s review attempt %d: %v", spec.Repo, spec.PR, spec.Mode, job.Attempts+1, err)
 		}
-		if err := s.queue.finish(job, err, time.Now()); err != nil {
+		if err := s.queue.finish(job, spec.Mode, err, time.Now()); err != nil {
 			log.Printf("could not write review queue: %v", err)
 			select {
 			case <-ctx.Done():
@@ -349,8 +363,8 @@ func (s *reviewService) work(ctx context.Context) {
 	}
 }
 
-func (s *reviewService) process(ctx context.Context, job reviewJobSpec, previous string,
-	review func(context.Context, reviewJobSpec, string, string) (reviewOutput, error)) error {
+func (s *reviewService) process(ctx context.Context, job reviewJobSpec,
+	review func(context.Context, reviewJobSpec, string) (reviewOutput, error)) error {
 	_, allowed := s.cfg.allowedRepository(job.InstallationID, job.RepositoryID, job.Repo)
 	if !allowed || !job.valid() || !validMode(job.Mode) {
 		return errSuperseded
@@ -359,14 +373,14 @@ func (s *reviewService) process(ctx context.Context, job reviewJobSpec, previous
 	if err != nil {
 		return err
 	}
-	if err := s.app.checkSnapshot(ctx, job, token); err != nil {
-		return err
-	}
 	exists, err := s.app.alreadyPublished(ctx, job, token)
 	if err != nil || exists {
 		return err
 	}
-	result, err := review(ctx, job, previous, token)
+	if err := s.app.checkSnapshot(ctx, job, token); err != nil {
+		return err
+	}
+	result, err := review(ctx, job, token)
 	if err != nil {
 		return err
 	}

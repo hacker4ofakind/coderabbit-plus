@@ -87,8 +87,10 @@ func TestWebhookQueueAndAllowlist(t *testing.T) {
 	if notice, ok := reloaded.nextNotice(time.Now()); !ok || notice.Phase != reviewQueued || notice.Job.Head != event.PullRequest.Head.SHA {
 		t.Fatalf("review should report its status during debounce: %#v", notice)
 	}
-	if job, _, ok := reloaded.next(time.Now().Add(time.Minute)); !ok || job.Spec.Mode != modeIncremental || job.Spec.Head != event.PullRequest.Head.SHA {
+	if job, last, ok := reloaded.next(time.Now().Add(time.Minute)); !ok || job.Spec.Head != event.PullRequest.Head.SHA {
 		t.Fatalf("unexpected queued review: %#v", job)
+	} else if spec, eligible := job.Spec.forRound(last, true); !eligible || spec.Mode != modeFull {
+		t.Fatalf("push before a full review should schedule a full review: %#v", spec)
 	}
 	cfg.Repositories[0].Automatic = false
 	if got := send(event, true); got != http.StatusNoContent {
@@ -104,31 +106,81 @@ func TestWebhookQueueAndAllowlist(t *testing.T) {
 	}
 }
 
-func TestCommitReviewDoesNotAdvanceIncrementalBaseline(t *testing.T) {
+func TestHostedReviewRounds(t *testing.T) {
 	cfg, event := reviewFixture()
-	spec, _, _ := cfg.jobForEvent(event)
-	q, err := loadReviewQueue(filepath.Join(t.TempDir(), "queue.json"))
-	if err != nil {
-		t.Fatal(err)
+	path := filepath.Join(t.TempDir(), "queue.json")
+	load := func() *reviewQueue {
+		t.Helper()
+		q, err := loadReviewQueue(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
 	}
+	q := load()
 	now := time.Now()
-	previous := spec.Head
-	for _, mode := range []string{modeFull, modeCommit, modeIncremental} {
-		spec.Mode = mode
-		if mode != modeFull {
-			spec.Head = strings.Repeat("c", 40)
+	enqueue := func(action, label, head string, due time.Time, wantQueued bool) {
+		t.Helper()
+		event.Action, event.Label.Name = action, label
+		event.PullRequest.Head.SHA = strings.Repeat(head, 40)
+		spec, _, ok := cfg.jobForEvent(event)
+		if !ok {
+			t.Fatal("fixture event should be valid")
 		}
-		if err := q.enqueue(spec, now); err != nil {
-			t.Fatal(err)
+		if queued, err := q.enqueue(spec, due); err != nil || queued != wantQueued {
+			t.Fatalf("enqueue %s at %s: queued=%t, err=%v, want queued=%t", action, head, queued, err, wantQueued)
 		}
-		job, baseline, ok := q.next(now)
-		if !ok || job.Spec != spec || (mode != modeFull && baseline != previous) {
-			t.Fatalf("%s returned %#v and %q", mode, job, baseline)
+	}
+	finish := func(mode string, automatic, eligible bool, depth string, outcome error) {
+		t.Helper()
+		job, last, ok := q.next(now.Add(time.Minute))
+		if !ok {
+			t.Fatal("expected a queued job")
 		}
-		if err := q.finish(job, nil, now); err != nil {
+		spec, canRun := job.Spec.forRound(last, automatic)
+		if canRun != eligible || spec.Mode != mode || spec.DepthOverride != depth {
+			t.Fatalf("resolved %#v with eligible=%t, want mode=%s eligible=%t depth=%q", spec, canRun, mode, eligible, depth)
+		}
+		if err := q.finish(job, spec.Mode, outcome, now); err != nil {
 			t.Fatal(err)
 		}
 	}
+
+	enqueue("opened", "", "b", now, true)
+	finish(modeFull, true, true, "", errSuperseded)
+	enqueue("synchronize", "", "c", now, true)
+	finish(modeFull, true, true, "", nil)
+	enqueue("synchronize", "", "c", now, false)
+	enqueue("synchronize", "", "d", now, true)
+	enqueue("synchronize", "", "e", now.Add(time.Second), true)
+	finish(modeCommit, true, true, "", nil)
+
+	q = load()
+	finish(modeCommit, true, false, "", errSuperseded)
+	enqueue("synchronize", "", "f", now, false)
+	enqueue("reopened", "", "f", now, false)
+	enqueue("labeled", "coderabbit-plus:commit", "f", now, true)
+	finish(modeCommit, true, true, "", nil)
+
+	cfg.Repositories[0].Automatic = false
+	event.PullRequest.Number++
+	enqueue("labeled", "coderabbit-plus:commit", "b", now, true)
+	finish(modeCommit, false, true, "default", nil)
+	enqueue("labeled", "coderabbit-plus:full", "c", now, true)
+	finish(modeFull, false, true, "default", nil)
+	enqueue("labeled", "coderabbit-plus:commit", "c", now, true)
+	finish(modeCommit, false, true, "default", nil)
+	enqueue("labeled", "coderabbit-plus:commit", "d", now, true)
+	finish(modeCommit, false, true, "default", errSuperseded)
+	enqueue("labeled", "coderabbit-plus:commit", "e", now, true)
+	finish(modeCommit, false, true, "default", nil)
+	q = load()
+	enqueue("labeled", "coderabbit-plus:commit", "f", now, true)
+	finish(modeCommit, false, true, "low", nil)
+	enqueue("labeled", "coderabbit-plus:commit", "0", now, true)
+	finish(modeCommit, false, true, "low", nil)
+	enqueue("labeled", "coderabbit-plus:commit", "e", now, true)
+	finish(modeCommit, false, true, "default", nil)
 }
 
 func TestHostedRangeUsesGitHistory(t *testing.T) {
@@ -190,17 +242,20 @@ func TestHostedRangeUsesGitHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.root = bare
-	for _, tc := range []struct{ mode, head, configured, want string }{
-		{modeFull, head, "default", "default"},
-		{modeIncremental, head, "default", "low"},
-		{modeCommit, head, "default", "low"},
-		{modeCommit, binary, "default", "default"},
-		{modeCommit, head, "max", "max"},
-		{modeFull, head, "low", "low"},
+	for _, tc := range []struct{ mode, head, configured, override, want string }{
+		{modeFull, head, "default", "", "default"},
+		{modeIncremental, head, "default", "", "low"},
+		{modeCommit, head, "default", "", "low"},
+		{modeCommit, binary, "default", "", "default"},
+		{modeCommit, head, "max", "", "max"},
+		{modeFull, head, "low", "", "low"},
+		{modeCommit, head, "default", "default", "default"},
+		{modeFull, head, "max", "default", "default"},
+		{modeCommit, binary, "max", "low", "low"},
 	} {
 		input := reviewInput{Mode: tc.mode, Base: base, Head: tc.head, Previous: previous, PR: 12, Depth: tc.configured}
-		if got := r.hostedDepth(ctx, input); got != tc.want {
-			t.Fatalf("hostedDepth(%s, %s, %s) = %s, want %s", tc.mode, tc.head, tc.configured, got, tc.want)
+		if got := r.hostedDepth(ctx, input, tc.override); got != tc.want {
+			t.Fatalf("hostedDepth(%s, %s, %s, %s) = %s, want %s", tc.mode, tc.head, tc.configured, tc.override, got, tc.want)
 		}
 	}
 }
@@ -290,7 +345,7 @@ func TestFinishingStatusDoesNotDropNewPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Add(time.Second)
-	if err := q.enqueue(job, now); err != nil {
+	if _, err := q.enqueue(job, now); err != nil {
 		t.Fatal(err)
 	}
 	sent, ok := q.nextNotice(now)
@@ -310,7 +365,7 @@ func TestFinishingStatusDoesNotDropNewPhase(t *testing.T) {
 	if current, ok := q.nextNotice(now); !ok || current.Phase != reviewRunning {
 		t.Fatalf("queued status receipt overwrote newer running status: %#v", current)
 	}
-	if err := q.finish(running, nil, now); err != nil {
+	if err := q.finish(running, modeFull, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if current, ok := q.nextNotice(now); !ok || current.Phase != reviewPosted {
@@ -335,6 +390,7 @@ func TestServicePinsAndPublishesOnlyCurrentSnapshot(t *testing.T) {
 	for _, scenario := range []string{"posted", "stale", "redelivery"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg, event := reviewFixture()
+			event.Action = "opened"
 			job, _, _ := cfg.jobForEvent(event)
 			var runs, publications int
 			app := githubApp{id: "42", slug: "reviewer", key: key}
@@ -365,7 +421,7 @@ func TestServicePinsAndPublishesOnlyCurrentSnapshot(t *testing.T) {
 					}
 				case "GET " + job.prPath():
 					pr := event.PullRequest
-					if scenario == "stale" && runs > 0 {
+					if (scenario == "stale" && runs > 0) || scenario == "redelivery" {
 						pr.Head.SHA = strings.Repeat("c", 40)
 					}
 					return send(pr)
@@ -389,10 +445,10 @@ func TestServicePinsAndPublishesOnlyCurrentSnapshot(t *testing.T) {
 				return nil, fmt.Errorf("unexpected %s %s", req.Method, req.URL.Path)
 			})}
 			s := reviewService{cfg: cfg, app: app}
-			err := s.process(context.Background(), job, "", func(_ context.Context, requested reviewJobSpec, previous, token string) (reviewOutput, error) {
+			err := s.process(context.Background(), job, func(_ context.Context, requested reviewJobSpec, token string) (reviewOutput, error) {
 				runs++
-				if requested != job || token != "read" || previous != "" {
-					t.Fatalf("wrong review inputs: %#v %q %q", requested, previous, token)
+				if requested != job || token != "read" {
+					t.Fatalf("wrong review inputs: %#v %q", requested, token)
 				}
 				return reviewOutput{Mode: modeFull, Base: job.Base, Head: job.Head, Body: "No issues found in PR #12.", Depth: "low"}, nil
 			})

@@ -38,7 +38,7 @@ type reviewOutput struct {
 
 var errSuperseded = errors.New("pull request changed since the review was queued")
 
-func (s *reviewService) runContainer(ctx context.Context, job reviewJobSpec, previous string, token string) (reviewOutput, error) {
+func (s *reviewService) runContainer(ctx context.Context, job reviewJobSpec, token string) (reviewOutput, error) {
 	var result reviewOutput
 	root, err := os.MkdirTemp(s.cfg.SpoolDir, "checkout-")
 	if err != nil {
@@ -53,8 +53,8 @@ func (s *reviewService) runContainer(ctx context.Context, job reviewJobSpec, pre
 
 	r := newRunner()
 	r.root = repo
-	jobInput := reviewInput{job.Mode, job.Base, job.Head, previous, s.cfg.Depth, job.PR}
-	jobInput.Depth = r.hostedDepth(ctx, jobInput)
+	jobInput := reviewInput{Mode: job.Mode, Base: job.Base, Head: job.Head, Depth: s.cfg.Depth, PR: job.PR}
+	jobInput.Depth = r.hostedDepth(ctx, jobInput, job.DepthOverride)
 	input, err := json.Marshal(jobInput)
 	if err != nil {
 		return result, err
@@ -94,7 +94,10 @@ func (s *reviewService) runContainer(ctx context.Context, job reviewJobSpec, pre
 	return result, nil
 }
 
-func (r runner) hostedDepth(ctx context.Context, input reviewInput) string {
+func (r runner) hostedDepth(ctx context.Context, input reviewInput, override string) string {
+	if override != "" {
+		return override
+	}
 	if input.Depth != "default" {
 		return input.Depth
 	}

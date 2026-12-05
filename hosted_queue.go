@@ -16,8 +16,31 @@ type queuedReview struct {
 }
 
 type reviewedHead struct {
-	BaseRef string
-	Head    string
+	Head         string
+	FollowUpHead string
+}
+
+func (job reviewJobSpec) forRound(last reviewedHead, automaticEnabled bool) (reviewJobSpec, bool) {
+	// Incremental jobs in older spool files were automatic push reviews.
+	onPush := job.Mode == modeIncremental || (job.Automatic && job.Mode == modeCommit)
+	if job.Automatic || onPush {
+		switch {
+		case !automaticEnabled || last.FollowUpHead != "":
+			return job, false
+		case last.Head == "":
+			job.Mode = modeFull
+		case onPush && job.Head != last.Head:
+			job.Mode = modeCommit
+		default:
+			return job, false
+		}
+	} else if !automaticEnabled {
+		job.DepthOverride = "default"
+		if job.Mode == modeCommit && last.FollowUpHead != "" && job.Head != last.Head && job.Head != last.FollowUpHead {
+			job.DepthOverride = "low"
+		}
+	}
+	return job, true
 }
 
 type reviewQueueState struct {
@@ -45,21 +68,24 @@ func loadReviewQueue(path string) (*reviewQueue, error) {
 	return q, nil
 }
 
-func (q *reviewQueue) enqueue(spec reviewJobSpec, due time.Time) error {
+func (q *reviewQueue) enqueue(spec reviewJobSpec, due time.Time) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if _, eligible := spec.forRound(q.state.Last[spec.prKey()], true); !eligible {
+		return false, nil
+	}
 	for _, job := range q.state.Pending {
 		if job.Spec == spec {
-			return nil
+			return true, nil
 		}
 	}
 	if len(q.state.Pending) >= 128 {
-		return errors.New("too many pending reviews")
+		return false, errors.New("too many pending reviews")
 	}
 	state := q.state
 	state.Pending = append(append([]queuedReview(nil), state.Pending...), queuedReview{Spec: spec, Due: due})
 	state.setNotice(spec, reviewQueued, time.Now())
-	return q.save(state)
+	return true, q.save(state)
 }
 
 func (q *reviewQueue) start(job queuedReview, now time.Time) error {
@@ -70,7 +96,7 @@ func (q *reviewQueue) start(job queuedReview, now time.Time) error {
 	return q.save(state)
 }
 
-func (q *reviewQueue) next(now time.Time) (queuedReview, string, bool) {
+func (q *reviewQueue) next(now time.Time) (queuedReview, reviewedHead, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var next queuedReview
@@ -80,14 +106,10 @@ func (q *reviewQueue) next(now time.Time) (queuedReview, string, bool) {
 			next, found = job, true
 		}
 	}
-	last := q.state.Last[next.Spec.prKey()]
-	if last.BaseRef != next.Spec.BaseRef {
-		return next, "", found
-	}
-	return next, last.Head, found
+	return next, q.state.Last[next.Spec.prKey()], found
 }
 
-func (q *reviewQueue) finish(job queuedReview, outcome error, now time.Time) error {
+func (q *reviewQueue) finish(job queuedReview, mode string, outcome error, now time.Time) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	state := q.state
@@ -100,12 +122,20 @@ func (q *reviewQueue) finish(job queuedReview, outcome error, now time.Time) err
 	switch {
 	case outcome == nil:
 		state.setNotice(job.Spec, reviewPosted, now)
-		if job.Spec.Mode != modeCommit {
+		key := job.Spec.prKey()
+		last := state.Last[key]
+		switch {
+		case mode == modeFull && last.Head == "":
+			last.Head = job.Spec.Head
+		case mode == modeCommit && last.Head != "" && last.FollowUpHead == "" && job.Spec.Head != last.Head:
+			last.FollowUpHead = job.Spec.Head
+		}
+		if last != state.Last[key] {
 			state.Last = make(map[string]reviewedHead, len(q.state.Last)+1)
 			for key, value := range q.state.Last {
 				state.Last[key] = value
 			}
-			state.Last[job.Spec.prKey()] = reviewedHead{job.Spec.BaseRef, job.Spec.Head}
+			state.Last[key] = last
 		}
 	case errors.Is(outcome, errSuperseded):
 		state.setNotice(job.Spec, reviewSuperseded, now)
