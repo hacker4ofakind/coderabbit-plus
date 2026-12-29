@@ -83,7 +83,7 @@ func parseArgs(args []string) (request, error) {
 	if r.low {
 		r.effort = "low"
 	} else if r.max {
-		r.model, r.effort = "gpt-6.2-astra", "xhigh"
+		r.model, r.effort = "gpt-6.3-astra", "high"
 	}
 	return r, nil
 }

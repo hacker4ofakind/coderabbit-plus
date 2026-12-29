@@ -8,7 +8,7 @@ COPY go.mod main.go github_app.go hosted_*.go ./
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -o /out/coderabbit-plus .
 
 FROM node:26.13.1-trixie-slim
-ARG CODEX_VERSION=0.172.0
+ARG CODEX_VERSION=0.177.1
 ARG AST_GREP_VERSION=0.51.3
 ARG PNPM_VERSION=12.23.0
 RUN apt-get update && apt-get install -y --no-install-recommends \

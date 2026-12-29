@@ -44,7 +44,7 @@ func TestParseArgsAcceptsLowInEitherPosition(t *testing.T) {
 func TestParseArgsAcceptsMaxInEitherPosition(t *testing.T) {
 	for _, args := range [][]string{{"--max", "pr", "12"}, {"pr", "12", "--max"}} {
 		r, err := parseArgs(args)
-		if err != nil || r.model != "gpt-6.2-astra" || r.effort != "xhigh" {
+		if err != nil || r.model != "gpt-6.3-astra" || r.effort != "high" {
 			t.Fatalf("parseArgs(%v) = %#v, %v", args, r, err)
 		}
 	}

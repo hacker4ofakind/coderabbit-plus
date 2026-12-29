@@ -58,7 +58,7 @@ Choose the review depth that fits the change:
 
 - The default uses GPT-6.2 Sol with **high** reasoning effort.
 - `--low` uses GPT-6.2 Sol with **low** reasoning effort.
-- `--max` uses GPT-6.2 Astra with **xhigh** reasoning effort.
+- `--max` uses GPT-6.3 Astra with **high** reasoning effort.
 
 `--low` and `--max` cannot be combined.
 
